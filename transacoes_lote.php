@@ -5,16 +5,17 @@ if (!isset($_SESSION['user_id'])) {
     exit;
 }
 require_once 'conexao.php';
+$mysqliFinancas->set_charset('utf8mb4');
 $user_id = (int)$_SESSION['user_id'];
 
-// Buscar contas ativas
-$stmt_c = $mysqliFinancas->prepare("SELECT id, nome FROM contas WHERE id_user = ? AND status = 1 ORDER BY nome ASC");
+// Buscar contas ativas com imagem
+$stmt_c = $mysqliFinancas->prepare("SELECT id, nome, img FROM contas WHERE id_user = ? AND status = 1 ORDER BY nome ASC");
 $stmt_c->bind_param("i", $user_id);
 $stmt_c->execute();
 $contas = $stmt_c->get_result()->fetch_all(MYSQLI_ASSOC);
 $stmt_c->close();
 
-// Buscar categorias com caminho completo e id_pai para navegação hierárquica
+// Buscar categorias com caminho completo, id_pai, cor e icone herdados
 $stmt_cat = $mysqliFinancas->prepare("SELECT id, nome, id_pai, cor, icone FROM categorias WHERE id_user = ? ORDER BY nome ASC");
 $stmt_cat->bind_param("i", $user_id);
 $stmt_cat->execute();
@@ -29,9 +30,13 @@ $categorias = [];
 foreach ($all_cats as $c) {
     $path = [];
     $curr = $c['id'];
+    $icone = '';
+    $cor = '';
     $guard = 0;
     while ($curr && isset($cats_map[$curr]) && $guard < 20) {
         array_unshift($path, $cats_map[$curr]['nome']);
+        if ($icone === '' && !empty($cats_map[$curr]['icone'])) $icone = $cats_map[$curr]['icone'];
+        if ($cor === '' && !empty($cats_map[$curr]['cor'])) $cor = $cats_map[$curr]['cor'];
         $curr = $cats_map[$curr]['id_pai'];
         $guard++;
     }
@@ -39,7 +44,8 @@ foreach ($all_cats as $c) {
         'id' => (int)$c['id'],
         'nome' => $c['nome'],
         'id_pai' => $c['id_pai'] ? (int)$c['id_pai'] : null,
-        'cor' => $c['cor'] ?? '',
+        'cor' => $cor ?: '#64748b',
+        'icone' => $icone,
         'path' => implode(' > ', $path)
     ];
 }
@@ -79,12 +85,10 @@ include 'header.php';
         <div class="bg-white/60 dark:bg-white/10 backdrop-blur-xl border border-gray-200 dark:border-white/20 rounded-2xl p-4 mb-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div class="flex flex-wrap items-center gap-2">
                 <span class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-white/60">Conta:</span>
-                <select id="bulk-account" class="px-3 py-1.5 text-sm rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-slate-800 dark:text-white">
-                    <option value="">Selecione...</option>
-                    <?php foreach ($contas as $c): ?>
-                        <option value="<?= (int)$c['id'] ?>"><?= htmlspecialchars($c['nome']) ?></option>
-                    <?php endforeach; ?>
-                </select>
+                <button type="button" id="bulk-account-btn" onclick="openAccPicker('bulk')" class="inline-flex items-center gap-2 px-3 py-1.5 text-sm rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-slate-800 dark:text-white max-w-[220px] truncate text-left">
+                    Selecione...
+                </button>
+                <input type="hidden" id="bulk-account" value="">
                 <button type="button" onclick="applyBulk('account_id', 'bulk-account', true)" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30">Aplicar selecionadas</button>
                 <button type="button" onclick="applyBulk('account_id', 'bulk-account', false)" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-500/10 hover:bg-slate-500/20 text-slate-700 dark:text-white/80 border border-gray-300 dark:border-white/20">Aplicar todas</button>
             </div>
@@ -140,9 +144,20 @@ include 'header.php';
         </div>
     </div>
 
+    <!-- Modal Seletor de Contas com Imagem -->
+    <div id="acc-picker-modal" class="hidden fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+        <div class="w-full max-w-sm bg-white dark:bg-slate-800 border border-gray-200 dark:border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[75vh]">
+            <div class="p-4 border-b border-gray-200 dark:border-white/10 flex items-center justify-between">
+                <h3 class="font-bold text-slate-800 dark:text-white">Selecionar Conta</h3>
+                <button type="button" onclick="closeAccPicker()" class="text-slate-400 hover:text-slate-600 dark:hover:text-white text-2xl leading-none">&times;</button>
+            </div>
+            <div id="acc-picker-list" class="p-2 overflow-y-auto flex-1 space-y-1"></div>
+        </div>
+    </div>
+
     <script>
-        const CONTAS = <?= json_encode($contas, JSON_UNESCAPED_UNICODE) ?>;
-        const CATEGORIAS = <?= json_encode($categorias, JSON_UNESCAPED_UNICODE) ?>;
+        const CONTAS = <?= json_encode($contas, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
+        const CATEGORIAS = <?= json_encode($categorias, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
         let rows = [];
 
         function escapeHtml(s) {
@@ -286,10 +301,66 @@ include 'header.php';
             catPickerTarget = null;
         }
 
+        function renderCatBadge(cat) {
+            if (!cat) return '';
+            const color = cat.cor || '#64748b';
+            const icon = cat.icone ? escapeHtml(cat.icone) : '●';
+            return `<span style="background:${escapeHtml(color)}22; color:${escapeHtml(color)}" class="inline-flex items-center justify-center w-6 h-6 rounded-lg text-xs shrink-0 mr-1.5">${icon}</span>`;
+        }
+
+        function getCategoryObj(id) {
+            if (!id) return null;
+            return CATEGORIAS.find(c => String(c.id) === String(id)) || null;
+        }
+
+        function getAccountObj(id) {
+            if (!id) return null;
+            return CONTAS.find(c => String(c.id) === String(id)) || null;
+        }
+
+        function renderAccThumb(acc) {
+            if (acc && acc.img) {
+                return `<img src="${escapeHtml(acc.img)}" alt="" class="w-5 h-5 rounded-full object-cover shrink-0 bg-white">`;
+            }
+            return `<span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-slate-200 dark:bg-white/10 text-[10px] shrink-0">🏦</span>`;
+        }
+
+        let accPickerTarget = null;
+        function openAccPicker(target) {
+            accPickerTarget = target;
+            const list = document.getElementById('acc-picker-list');
+            list.innerHTML = `<button type="button" onclick="selectAcc('')" class="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 mb-1">Limpar conta</button>` +
+                CONTAS.map(a => `
+                    <button type="button" onclick="selectAcc(${a.id})" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm hover:bg-cyan-500/10 text-slate-800 dark:text-white transition-colors">
+                        ${renderAccThumb(a)}
+                        <span class="truncate font-medium">${escapeHtml(a.nome)}</span>
+                    </button>
+                `).join('');
+            document.getElementById('acc-picker-modal').classList.remove('hidden');
+        }
+
+        function closeAccPicker() {
+            document.getElementById('acc-picker-modal').classList.add('hidden');
+            accPickerTarget = null;
+        }
+
+        function selectAcc(id) {
+            if (accPickerTarget === 'bulk') {
+                document.getElementById('bulk-account').value = id;
+                const acc = getAccountObj(id);
+                document.getElementById('bulk-account-btn').innerHTML = acc ? `${renderAccThumb(acc)}<span class="truncate">${escapeHtml(acc.nome)}</span>` : 'Selecione...';
+            } else if (typeof accPickerTarget === 'number') {
+                rows[accPickerTarget].account_id = id ? String(id) : '';
+                render();
+            }
+            closeAccPicker();
+        }
+
         function selectCat(id) {
             if (catPickerTarget === 'bulk') {
                 document.getElementById('bulk-category').value = id;
-                document.getElementById('bulk-category-btn').innerText = id ? getCategoryLabel(id) : 'Selecione...';
+                const cat = getCategoryObj(id);
+                document.getElementById('bulk-category-btn').innerHTML = cat ? `<span class="inline-flex items-center">${renderCatBadge(cat)}<span class="truncate">${escapeHtml(cat.path)}</span></span>` : 'Selecione...';
             } else if (typeof catPickerTarget === 'number') {
                 rows[catPickerTarget].category_id = id ? String(id) : '';
                 render();
@@ -332,7 +403,7 @@ include 'header.php';
                     const kidsHtml = (hasKids && isExp) ? renderLevel(c.id, depth + 1) : '';
                     return `<div>
                         <button type="button" onclick="selectCat(${c.id})" style="padding-left:${pad + 8}px" class="w-full flex items-center text-left pr-3 py-2 rounded-lg text-sm hover:bg-cyan-500/10 text-slate-800 dark:text-white transition-colors">
-                            ${arrow}<span class="truncate">${escapeHtml(c.nome)}</span>
+                            ${arrow}${renderCatBadge(c)}<span class="truncate">${escapeHtml(c.nome)}</span>
                         </button>
                         ${kidsHtml}
                     </div>`;
@@ -370,11 +441,13 @@ include 'header.php';
                         <input type="text" value="${escapeHtml(r.description)}" onchange="rows[${i}].description=this.value" placeholder="Descrição..." class="w-full px-2 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-slate-800 dark:text-white">
                     </td>
                     <td class="px-2 py-2">
-                        <select onchange="rows[${i}].account_id=this.value" class="w-full px-2 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-slate-800 dark:text-white">${contaOpts}</select>
+                        <button type="button" onclick="openAccPicker(${i})" class="w-full inline-flex items-center gap-2 px-2 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-left text-slate-800 dark:text-white truncate max-w-[190px]">
+                            ${getAccountObj(r.account_id) ? `${renderAccThumb(getAccountObj(r.account_id))}<span class="truncate">${escapeHtml(getAccountObj(r.account_id).nome)}</span>` : '<span class="text-slate-400">-- Conta --</span>'}
+                        </button>
                     </td>
                     <td class="px-2 py-2">
-                        <button type="button" onclick="openCatPicker(${i})" class="w-full px-2 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-left text-slate-800 dark:text-white truncate max-w-[240px]" title="${escapeHtml(getCategoryLabel(r.category_id))}">
-                            ${escapeHtml(getCategoryLabel(r.category_id))}
+                        <button type="button" onclick="openCatPicker(${i})" class="w-full inline-flex items-center px-2 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-left text-slate-800 dark:text-white truncate max-w-[240px]" title="${escapeHtml(getCategoryLabel(r.category_id))}">
+                            ${getCategoryObj(r.category_id) ? `${renderCatBadge(getCategoryObj(r.category_id))}<span class="truncate">${escapeHtml(getCategoryLabel(r.category_id))}</span>` : '<span class="text-slate-400">-- Categoria --</span>'}
                         </button>
                     </td>
                     <td class="px-2 py-2 text-center">
