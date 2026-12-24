@@ -14,8 +14,8 @@ $stmt_c->execute();
 $contas = $stmt_c->get_result()->fetch_all(MYSQLI_ASSOC);
 $stmt_c->close();
 
-// Buscar categorias com caminho completo
-$stmt_cat = $mysqliFinancas->prepare("SELECT id, nome, id_pai FROM categorias WHERE id_user = ? ORDER BY nome ASC");
+// Buscar categorias com caminho completo e id_pai para navegação hierárquica
+$stmt_cat = $mysqliFinancas->prepare("SELECT id, nome, id_pai, cor, icone FROM categorias WHERE id_user = ? ORDER BY nome ASC");
 $stmt_cat->bind_param("i", $user_id);
 $stmt_cat->execute();
 $all_cats = $stmt_cat->get_result()->fetch_all(MYSQLI_ASSOC);
@@ -38,6 +38,8 @@ foreach ($all_cats as $c) {
     $categorias[] = [
         'id' => (int)$c['id'],
         'nome' => $c['nome'],
+        'id_pai' => $c['id_pai'] ? (int)$c['id_pai'] : null,
+        'cor' => $c['cor'] ?? '',
         'path' => implode(' > ', $path)
     ];
 }
@@ -88,14 +90,13 @@ include 'header.php';
             </div>
             <div class="flex flex-wrap items-center gap-2">
                 <span class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-white/60">Categoria:</span>
-                <select id="bulk-category" class="px-3 py-1.5 text-sm rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-slate-800 dark:text-white max-w-[260px]">
-                    <option value="">Selecione...</option>
-                    <?php foreach ($categorias as $cat): ?>
-                        <option value="<?= (int)$cat['id'] ?>"><?= htmlspecialchars($cat['path']) ?></option>
-                    <?php endforeach; ?>
-                </select>
+                <button type="button" id="bulk-category-btn" onclick="openCatPicker('bulk')" class="px-3 py-1.5 text-sm rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-slate-800 dark:text-white max-w-[260px] truncate text-left">
+                    Selecione...
+                </button>
+                <input type="hidden" id="bulk-category" value="">
                 <button type="button" onclick="applyBulk('category_id', 'bulk-category', true)" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30">Aplicar selecionadas</button>
                 <button type="button" onclick="applyBulk('category_id', 'bulk-category', false)" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-500/10 hover:bg-slate-500/20 text-slate-700 dark:text-white/80 border border-gray-300 dark:border-white/20">Aplicar todas</button>
+                <button type="button" onclick="invertSelectedSigns()" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-500/30" title="Inverter positivo/negativo nas linhas selecionadas">± Inverter sinal</button>
             </div>
         </div>
 
@@ -122,6 +123,20 @@ include 'header.php';
                     <tbody id="grid-body" class="divide-y divide-gray-200 dark:divide-white/10"></tbody>
                 </table>
             </div>
+        </div>
+    </div>
+
+    <!-- Modal Seletor Hierárquico de Categorias -->
+    <div id="cat-picker-modal" class="hidden fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+        <div class="w-full max-w-md bg-white dark:bg-slate-800 border border-gray-200 dark:border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[80vh]">
+            <div class="p-4 border-b border-gray-200 dark:border-white/10 flex items-center justify-between">
+                <h3 class="font-bold text-slate-800 dark:text-white">Selecionar Categoria</h3>
+                <button type="button" onclick="closeCatPicker()" class="text-slate-400 hover:text-slate-600 dark:hover:text-white text-2xl leading-none">&times;</button>
+            </div>
+            <div class="p-3 border-b border-gray-100 dark:border-white/5">
+                <input type="text" id="cat-picker-search" oninput="renderCatTree()" placeholder="Buscar categoria..." class="w-full px-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-gray-200 dark:border-white/10 text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-cyan-500">
+            </div>
+            <div id="cat-picker-list" class="p-2 overflow-y-auto flex-1 space-y-0.5"></div>
         </div>
     </div>
 
@@ -225,14 +240,117 @@ include 'header.php';
             el.classList.remove('hidden');
         }
 
+        function invertRowSign(idx) {
+            const v = parseFloat(rows[idx].value);
+            if (!isNaN(v) && v !== 0) {
+                rows[idx].value = (-v).toFixed(2);
+                render();
+            }
+        }
+
+        function invertSelectedSigns() {
+            let count = 0;
+            rows.forEach(r => {
+                if (r.selected) {
+                    const v = parseFloat(r.value);
+                    if (!isNaN(v) && v !== 0) {
+                        r.value = (-v).toFixed(2);
+                        count++;
+                    }
+                }
+            });
+            if (count === 0) alert('Marque ao menos uma linha com valor para inverter o sinal.');
+            render();
+        }
+
+        // Seletor Hierárquico de Categorias
+        let catPickerTarget = null;
+        let expandedCatIds = new Set();
+
+        function getCategoryLabel(id) {
+            if (!id) return '-- Categoria --';
+            const found = CATEGORIAS.find(c => String(c.id) === String(id));
+            return found ? found.path : '-- Categoria --';
+        }
+
+        function openCatPicker(target) {
+            catPickerTarget = target;
+            document.getElementById('cat-picker-search').value = '';
+            document.getElementById('cat-picker-modal').classList.remove('hidden');
+            renderCatTree();
+            document.getElementById('cat-picker-search').focus();
+        }
+
+        function closeCatPicker() {
+            document.getElementById('cat-picker-modal').classList.add('hidden');
+            catPickerTarget = null;
+        }
+
+        function selectCat(id) {
+            if (catPickerTarget === 'bulk') {
+                document.getElementById('bulk-category').value = id;
+                document.getElementById('bulk-category-btn').innerText = id ? getCategoryLabel(id) : 'Selecione...';
+            } else if (typeof catPickerTarget === 'number') {
+                rows[catPickerTarget].category_id = id ? String(id) : '';
+                render();
+            }
+            closeCatPicker();
+        }
+
+        function toggleCatExpand(id, ev) {
+            ev.stopPropagation();
+            if (expandedCatIds.has(id)) expandedCatIds.delete(id);
+            else expandedCatIds.add(id);
+            renderCatTree();
+        }
+
+        function renderCatTree() {
+            const q = document.getElementById('cat-picker-search').value.trim().toLowerCase();
+            const container = document.getElementById('cat-picker-list');
+            if (q) {
+                const filtered = CATEGORIAS.filter(c => c.path.toLowerCase().includes(q));
+                container.innerHTML = filtered.length ? filtered.map(c =>
+                    `<button type="button" onclick="selectCat(${c.id})" class="w-full text-left px-3 py-2 rounded-lg text-sm hover:bg-cyan-500/10 text-slate-800 dark:text-white transition-colors">${escapeHtml(c.path)}</button>`
+                ).join('') : '<p class="text-sm text-slate-400 text-center py-4">Nenhuma categoria encontrada.</p>';
+                return;
+            }
+            const byParent = {};
+            CATEGORIAS.forEach(c => {
+                const pid = c.id_pai || 0;
+                if (!byParent[pid]) byParent[pid] = [];
+                byParent[pid].push(c);
+            });
+            function renderLevel(pid, depth) {
+                const items = byParent[pid] || [];
+                return items.map(c => {
+                    const hasKids = (byParent[c.id] || []).length > 0;
+                    const isExp = expandedCatIds.has(c.id);
+                    const pad = depth * 16;
+                    const arrow = hasKids
+                        ? `<span onclick="toggleCatExpand(${c.id}, event)" class="inline-flex items-center justify-center w-5 h-5 mr-1 rounded hover:bg-slate-200 dark:hover:bg-white/10 text-xs">${isExp ? '▾' : '▸'}</span>`
+                        : `<span class="inline-block w-5 mr-1"></span>`;
+                    const kidsHtml = (hasKids && isExp) ? renderLevel(c.id, depth + 1) : '';
+                    return `<div>
+                        <button type="button" onclick="selectCat(${c.id})" style="padding-left:${pad + 8}px" class="w-full flex items-center text-left pr-3 py-2 rounded-lg text-sm hover:bg-cyan-500/10 text-slate-800 dark:text-white transition-colors">
+                            ${arrow}<span class="truncate">${escapeHtml(c.nome)}</span>
+                        </button>
+                        ${kidsHtml}
+                    </div>`;
+                }).join('');
+            }
+            container.innerHTML = `<button type="button" onclick="selectCat('')" class="w-full text-left px-3 py-1.5 rounded-lg text-xs text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 mb-1">Limpar categoria</button>` + renderLevel(0, 0);
+        }
+
         function render() {
             const tbody = document.getElementById('grid-body');
             let html = '';
             rows.forEach((r, i) => {
                 const contaOpts = '<option value="">-- Conta --</option>' + CONTAS.map(c =>
                     `<option value="${c.id}" ${String(r.account_id) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.nome)}</option>`).join('');
-                const catOpts = '<option value="">-- Categoria --</option>' + CATEGORIAS.map(c =>
-                    `<option value="${c.id}" ${String(r.category_id) === String(c.id) ? 'selected' : ''}>${escapeHtml(c.path)}</option>`).join('');
+                const valNum = parseFloat(r.value);
+                const valColor = !isNaN(valNum) && valNum > 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : (!isNaN(valNum) && valNum < 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-800 dark:text-white');
 
                 html += `
                 <tr class="hover:bg-slate-50/70 dark:hover:bg-white/5">
@@ -243,7 +361,10 @@ include 'header.php';
                         <input type="date" value="${escapeHtml(r.date)}" onchange="rows[${i}].date=this.value" class="w-full px-2 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-slate-800 dark:text-white">
                     </td>
                     <td class="px-2 py-2">
-                        <input type="number" step="0.01" value="${escapeHtml(r.value)}" onchange="rows[${i}].value=this.value" placeholder="0.00" class="w-full px-2 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-slate-800 dark:text-white text-right font-mono">
+                        <div class="flex items-center gap-1">
+                            <input type="number" step="0.01" value="${escapeHtml(r.value)}" onchange="rows[${i}].value=this.value; render();" placeholder="0.00" class="w-full px-2 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-right font-mono font-semibold ${valColor}">
+                            <button type="button" onclick="invertRowSign(${i})" title="Inverter receita/despesa (±)" class="shrink-0 px-2 py-1.5 text-xs font-bold rounded-lg bg-slate-200/80 dark:bg-white/10 hover:bg-amber-500/20 text-slate-700 dark:text-white/80 transition-colors">±</button>
+                        </div>
                     </td>
                     <td class="px-2 py-2">
                         <input type="text" value="${escapeHtml(r.description)}" onchange="rows[${i}].description=this.value" placeholder="Descrição..." class="w-full px-2 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-slate-800 dark:text-white">
@@ -252,7 +373,9 @@ include 'header.php';
                         <select onchange="rows[${i}].account_id=this.value" class="w-full px-2 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-slate-800 dark:text-white">${contaOpts}</select>
                     </td>
                     <td class="px-2 py-2">
-                        <select onchange="rows[${i}].category_id=this.value" class="w-full px-2 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-slate-800 dark:text-white">${catOpts}</select>
+                        <button type="button" onclick="openCatPicker(${i})" class="w-full px-2 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-left text-slate-800 dark:text-white truncate max-w-[240px]" title="${escapeHtml(getCategoryLabel(r.category_id))}">
+                            ${escapeHtml(getCategoryLabel(r.category_id))}
+                        </button>
                     </td>
                     <td class="px-2 py-2 text-center">
                         <button type="button" onclick="removeRow(${i})" class="text-red-500 hover:text-red-700 font-bold text-lg leading-none" title="Remover">&times;</button>
