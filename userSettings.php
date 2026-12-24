@@ -9,7 +9,7 @@ require_once 'auth_helpers.php';
 $user_id = $_SESSION['user_id'];
 
 // Obtém os dados atuais do usuário
-$stmt = $mysqliFinancas->prepare("SELECT nome, email, tema, google_sheets_id, totp_secret, totp_enabled FROM usuarios WHERE id = ?");
+$stmt = $mysqliFinancas->prepare("SELECT nome, email, tema, google_sheets_id, totp_secret, totp_enabled, gemini_api_key, nubank_conta_id, nubank_fechamento_dia FROM usuarios WHERE id = ?");
 $stmt->bind_param("i", $user_id);
 $stmt->execute();
 $res = $stmt->get_result();
@@ -20,10 +20,23 @@ $current_google_sheets_id = $user_data['google_sheets_id'] ?? '';
 $current_tema = !empty($user_data['tema']) ? $user_data['tema'] : 'ESCURO';
 $totp_enabled = !empty($user_data['totp_enabled']);
 $totp_secret = $user_data['totp_secret'] ?? '';
+$current_gemini_key = $user_data['gemini_api_key'] ?? '';
+$current_nubank_conta_id = !empty($user_data['nubank_conta_id']) ? (int)$user_data['nubank_conta_id'] : 0;
+$current_nubank_fechamento = !empty($user_data['nubank_fechamento_dia']) ? (int)$user_data['nubank_fechamento_dia'] : 3;
 $pending_totp_secret = $_SESSION['pending_totp_secret'] ?? '';
 $client_ip = $_SERVER['REMOTE_ADDR'] ?? '';
 $mensagem = '';
 $tipo_mensagem = '';
+
+// Contas ativas para seleção de conta padrão do Nubank
+$contas_usuario = [];
+$stmt_cu = $mysqliFinancas->prepare("SELECT id, nome FROM contas WHERE id_user = ? AND status = 1 ORDER BY nome ASC");
+if ($stmt_cu) {
+    $stmt_cu->bind_param("i", $user_id);
+    $stmt_cu->execute();
+    $contas_usuario = $stmt_cu->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt_cu->close();
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (isset($_POST['action']) && $_POST['action'] === 'update_password') {
@@ -128,6 +141,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $stmt->close();
         $mensagem = 'Exceção de IP/Subrede removida.';
         $tipo_mensagem = 'sucesso';
+    } elseif (isset($_POST['action']) && $_POST['action'] === 'update_ia') {
+        $new_key = trim($_POST['gemini_api_key'] ?? '');
+        $new_conta = !empty($_POST['nubank_conta_id']) ? (int)$_POST['nubank_conta_id'] : null;
+        $new_dia = max(1, min(31, (int)($_POST['nubank_fechamento_dia'] ?? 3)));
+        $stmt = $mysqliFinancas->prepare("UPDATE usuarios SET gemini_api_key = ?, nubank_conta_id = ?, nubank_fechamento_dia = ? WHERE id = ?");
+        $stmt->bind_param("siii", $new_key, $new_conta, $new_dia, $user_id);
+        if ($stmt->execute()) {
+            $current_gemini_key = $new_key;
+            $current_nubank_conta_id = (int)$new_conta;
+            $current_nubank_fechamento = $new_dia;
+            $mensagem = 'Configurações de IA (Gemini / Nubank) salvas com sucesso!';
+            $tipo_mensagem = 'sucesso';
+        } else {
+            $mensagem = 'Erro ao salvar configurações de IA.';
+            $tipo_mensagem = 'erro';
+        }
+        $stmt->close();
     }
 }
 
@@ -369,6 +399,37 @@ include 'header.php';
                     </div>
                 <?php endforeach; endif; ?>
             </div>
+        </div>
+
+        <!-- Card Inteligência Artificial (Gemini / Nubank) -->
+        <div class="mt-8 bg-white/60 dark:bg-white/10 backdrop-blur-xl p-6 rounded-3xl border border-gray-200 dark:border-white/20 shadow-lg">
+            <h2 class="text-xl font-medium text-slate-800 dark:text-white mb-1">Inteligência Artificial (Gemini & Nubank)</h2>
+            <p class="text-xs text-slate-500 dark:text-white/60 mb-4">Configure sua chave da API do Google AI Studio (Gemini) e os padrões do cartão Nubank para a tela <a href="revisar_ia.php" class="text-cyan-500 hover:underline font-semibold">Revisão IA</a>.</p>
+            <form method="POST" class="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+                <input type="hidden" name="action" value="update_ia">
+                <div class="md:col-span-2">
+                    <label class="block text-xs font-medium text-slate-600 dark:text-white/70 mb-1">Chave de API do Gemini</label>
+                    <input type="password" name="gemini_api_key" value="<?php echo htmlspecialchars($current_gemini_key); ?>" placeholder="AIza..." class="w-full bg-white/50 dark:bg-white/5 border border-gray-200 dark:border-white/10 text-slate-800 dark:text-white rounded-xl px-3 py-2.5 text-sm font-mono">
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-slate-600 dark:text-white/70 mb-1">Dia de fechamento da fatura</label>
+                    <input type="number" name="nubank_fechamento_dia" min="1" max="31" value="<?php echo (int)$current_nubank_fechamento; ?>" class="w-full bg-white/50 dark:bg-white/5 border border-gray-200 dark:border-white/10 text-slate-800 dark:text-white rounded-xl px-3 py-2.5 text-sm">
+                </div>
+                <div class="md:col-span-2">
+                    <label class="block text-xs font-medium text-slate-600 dark:text-white/70 mb-1">Conta padrão do Cartão Nubank</label>
+                    <select name="nubank_conta_id" class="w-full bg-white/50 dark:bg-slate-800 border border-gray-200 dark:border-white/10 text-slate-800 dark:text-white rounded-xl px-3 py-2.5 text-sm">
+                        <option value="">-- Nenhuma (escolher manualmente) --</option>
+                        <?php foreach ($contas_usuario as $cu): ?>
+                            <option value="<?php echo (int)$cu['id']; ?>" <?php echo $current_nubank_conta_id === (int)$cu['id'] ? 'selected' : ''; ?>><?php echo htmlspecialchars($cu['nome']); ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div>
+                    <button type="submit" class="w-full py-2.5 bg-gradient-to-r from-purple-500 to-cyan-500 text-white rounded-xl text-sm font-bold shadow hover:opacity-95">
+                        Salvar IA
+                    </button>
+                </div>
+            </form>
         </div>
     </div>
 </body>
