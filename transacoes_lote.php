@@ -354,7 +354,8 @@ include 'header.php';
             acTimer = setTimeout(async () => {
                 try {
                     const r = await fetch(`api_autocomplete.php?q=${encodeURIComponent(q)}`);
-                    const list = await r.json();
+                    const data = await r.json();
+                    const list = data.matches || [];
                     if (!Array.isArray(list) || !list.length) return closeAutocomplete();
                     const box = ensureAcBox();
                     const rect = inputEl.getBoundingClientRect();
