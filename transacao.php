@@ -518,7 +518,7 @@ include 'header.php';
         <input type="hidden" name="is_recorrente" id="input-is-recorrente" value="0">
     </form>
 
-    <div class="max-w-md mx-auto relative h-[85vh] md:h-[80vh] flex flex-col mb-10 overflow-hidden">
+    <div class="max-w-md lg:max-w-4xl mx-auto relative h-[85vh] md:h-[82vh] flex flex-col mb-10 overflow-hidden lg:overflow-visible">
         
         <?php if ($erro): ?>
             <div class="bg-red-50 dark:bg-red-500/20 border border-red-200 dark:border-red-500/50 text-red-600 dark:text-red-200 px-4 py-2 rounded-xl mb-4 mx-2 sm:mx-0 text-sm z-50 relative">
@@ -1302,5 +1302,34 @@ include 'header.php';
             }
         });
     </script>
+<script>
+    // Atalhos de teclado e produtividade no Desktop (sem afetar mobile)
+    (function() {
+        if (window.innerWidth >= 1024) {
+            // Auto-foco na descrição ao abrir nova transação no desktop
+            const descInput = document.querySelector('input[name="descricao"]');
+            if (descInput && !descInput.value) {
+                setTimeout(() => descInput.focus(), 120);
+            }
+        }
+        document.addEventListener('keydown', function(e) {
+            // Ctrl+Enter / Cmd+Enter: salvar transação
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                const form = document.querySelector('form');
+                if (form) {
+                    e.preventDefault();
+                    form.submit();
+                }
+            }
+            // Esc: voltar para transações se nenhum modal/dropdown estiver aberto
+            if (e.key === 'Escape') {
+                const openModal = document.querySelector('[id^="modal-"]:not(.hidden)');
+                if (openModal) {
+                    openModal.classList.add('hidden');
+                }
+            }
+        });
+    })();
+</script>
 </body>
 </html>
