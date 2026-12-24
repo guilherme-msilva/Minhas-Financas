@@ -140,12 +140,44 @@ if (isset($_GET['action']) && $_GET['action'] == 'consolidate' && isset($_GET['i
         }
     }
     
-    // Redireciona para remover a querystring action=
-    $di_redir = isset($_GET['data_inicio']) ? $_GET['data_inicio'] : date('Y-m-01');
-    $df_redir = isset($_GET['data_fim']) ? $_GET['data_fim'] : date('Y-m-d');
-    $qd_redir = isset($_GET['qualquer_data']) ? (int)$_GET['qualquer_data'] : 0;
-    header("Location: transacoes.php?data_inicio=$di_redir&data_fim=$df_redir" . ($qd_redir ? "&qualquer_data=1" : ""));
+    // Redireciona preservando os filtros ativos
+    $qs_params = $_SESSION['transacoes_filtros'] ?? [];
+    foreach (['data_inicio', 'data_fim', 'qualquer_data'] as $k) {
+        if (isset($_GET[$k])) $qs_params[$k] = $_GET[$k];
+    }
+    $qs = http_build_query(array_filter($qs_params, fn($v) => $v !== '' && $v !== null));
+    header("Location: transacoes.php" . ($qs ? "?$qs" : ""));
     exit;
+}
+
+// Persistência de Filtros em Sessão
+$filter_keys = ['data_inicio', 'data_fim', 'conta', 'categoria', 'tipo', 'ordenacao', 'incluir_subcats', 'qualquer_data', 'descricao'];
+if (isset($_GET['limpar_filtros'])) {
+    unset($_SESSION['transacoes_filtros']);
+    header("Location: transacoes.php");
+    exit;
+}
+$has_get_filters = false;
+foreach ($filter_keys as $fk) {
+    if (array_key_exists($fk, $_GET)) {
+        $has_get_filters = true;
+        break;
+    }
+}
+if ($has_get_filters) {
+    $saved_filters = [];
+    foreach ($filter_keys as $fk) {
+        if (isset($_GET[$fk]) && trim((string)$_GET[$fk]) !== '') {
+            $saved_filters[$fk] = trim((string)$_GET[$fk]);
+        }
+    }
+    $_SESSION['transacoes_filtros'] = $saved_filters;
+} elseif (!empty($_SESSION['transacoes_filtros']) && is_array($_SESSION['transacoes_filtros'])) {
+    foreach ($_SESSION['transacoes_filtros'] as $fk => $fv) {
+        if (!isset($_GET[$fk])) {
+            $_GET[$fk] = $fv;
+        }
+    }
 }
 
 // Filtros e Ordenação

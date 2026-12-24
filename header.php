@@ -43,7 +43,7 @@ $ocultar_valores = isset($_SESSION['ocultar_valores']) && $_SESSION['ocultar_val
     <style>
         body {
             font-family: 'Outfit', sans-serif;
-            overflow-x: hidden;
+            overflow-x: clip;
         }
         
         /* Utilitário global para esconder a barra de rolagem onde necessário */
