@@ -5,6 +5,7 @@ if (!isset($_SESSION['user_id'])) {
     exit;
 }
 require_once 'conexao.php';
+require_once 'recorrencia_helper.php';
 $user_id = $_SESSION['user_id'];
 
 $id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
@@ -67,9 +68,14 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             
             $dia_vencimento = isset($_POST['dia_vencimento']) && $_POST['dia_vencimento'] !== '' ? (int)$_POST['dia_vencimento'] : (int)date('d', strtotime($data));
             $parcela_recorrencia = !empty($_POST['parcela_recorrencia']) ? (int)$_POST['parcela_recorrencia'] : 1;
+            $descricao = formatarDescricaoParcela($descricao, $parcela_recorrencia, $parcela_fim);
         }
         
         $modo_edicao = $_POST['modo_edicao'] ?? 'todas_futuras'; // 'somente_esta' ou 'todas_futuras'
+        if (!empty($_POST['consolidada'])) {
+            // Transações já consolidadas sempre são editadas isoladamente
+            $modo_edicao = 'somente_esta';
+        }
         $id_grupo_recorrencia = $_POST['id_grupo_recorrencia'] ?? NULL;
         if (empty($id_grupo_recorrencia) && ($parcela_fim > 1 || $parcela_fim == -1)) {
             $id_grupo_recorrencia = 'REC-' . uniqid();

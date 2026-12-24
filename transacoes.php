@@ -5,6 +5,7 @@ if (!isset($_SESSION['user_id'])) {
     exit;
 }
 require_once 'conexao.php';
+require_once 'recorrencia_helper.php';
 $user_id = $_SESSION['user_id'];
 
 // ── Ações em Lote (POST) ─────────────────────────────────────────
@@ -18,11 +19,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['bulk_action'])) {
         $types_ids = str_repeat('i', count($ids));
 
         if ($bulk_action === 'consolidar') {
-            // Consolida apenas as selecionadas (não afeta recorrências relacionadas)
+            // Consolida apenas as selecionadas e garante a próxima ocorrência de cada recorrente
             $stmt_b = $mysqliFinancas->prepare("UPDATE transacoes SET consolidada = 1 WHERE id IN ($ph) AND iduser = ? AND consolidada = 0");
             $params_b = array_merge($ids, [$user_id]);
             $stmt_b->bind_param($types_ids . 'i', ...$params_b);
             $stmt_b->execute();
+
+            $stmt_rec = $mysqliFinancas->prepare("SELECT * FROM transacoes WHERE id IN ($ph) AND iduser = ? AND id_grupo_recorrencia IS NOT NULL");
+            $stmt_rec->bind_param($types_ids . 'i', ...$params_b);
+            $stmt_rec->execute();
+            $rec_rows = $stmt_rec->get_result()->fetch_all(MYSQLI_ASSOC);
+            $stmt_rec->close();
+            foreach ($rec_rows as $rr) {
+                garantirProximaRecorrencia($mysqliFinancas, $user_id, $rr);
+            }
 
         } elseif ($bulk_action === 'alterar_categoria') {
             $id_cat_bulk = (int)($_POST['id_categoria'] ?? 0);
@@ -91,52 +101,16 @@ if (isset($_GET['action']) && $_GET['action'] == 'consolidate' && isset($_GET['i
             $stmt_up->execute();
         }
         
-        // Se consolidou, verifica se é recorrente para "spawnar" a próxima
+        // Se consolidou, usa o helper centralizado para gerar a próxima ocorrência
         if ($novo_status == 1) {
             $id_to_fetch = $t['idcategoria'] == -1 ? ($t['idpai'] ? $t['idpai'] : $id_cons) : $id_cons;
             $stmt_full = $mysqliFinancas->prepare("SELECT * FROM transacoes WHERE id = ? AND iduser = ?");
             $stmt_full->bind_param("ii", $id_to_fetch, $user_id);
             $stmt_full->execute();
             if ($t_full = $stmt_full->get_result()->fetch_assoc()) {
-                if (!empty($t_full['id_grupo_recorrencia']) && ($t_full['parcela_fim'] > 1 || $t_full['parcela_fim'] == -1)) {
-                    // Verifica se já existe uma futura pendente
-                    $stmt_check = $mysqliFinancas->prepare("SELECT id FROM transacoes WHERE id_grupo_recorrencia = ? AND consolidada = 0 AND iduser = ?");
-                    $stmt_check->bind_param("si", $t_full['id_grupo_recorrencia'], $user_id);
-                    $stmt_check->execute();
-                    if ($stmt_check->get_result()->num_rows == 0) {
-                        // Spawna a próxima
-                        $dia_vencimento = (int)date('d', strtotime($t_full['data']));
-                        $prox_data_obj = new DateTime($t_full['data']);
-                        $prox_data_obj->modify('first day of next month');
-                        $last_day = (int)$prox_data_obj->format('t');
-                        $day_to_use = min($dia_vencimento, $last_day);
-                        $prox_data_obj->setDate((int)$prox_data_obj->format('Y'), (int)$prox_data_obj->format('m'), $day_to_use);
-                        $prox_data = $prox_data_obj->format('Y-m-d');
-                        
-                        $parcela_fim = $t_full['parcela_fim'];
-                        $parcela_atual = $t_full['parcela_recorrencia'] ?? 1;
-                        
-                        if ($parcela_fim == -1 || $parcela_atual < $parcela_fim) {
-                            $prox_parcela = $parcela_atual + 1;
-                            $stmt_spawn = $mysqliFinancas->prepare("INSERT INTO transacoes (data, valor, descricao, idcategoria, idconta, iduser, consolidada, notas, parcela_recorrencia, parcela_fim, id_grupo_recorrencia) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)");
-                            $stmt_spawn->bind_param("sdsiiisiis", $prox_data, $t_full['valor'], $t_full['descricao'], $t_full['idcategoria'], $t_full['idconta'], $user_id, $t_full['notas'], $prox_parcela, $parcela_fim, $t_full['id_grupo_recorrencia']);
-                            $stmt_spawn->execute();
-                            $new_id = $mysqliFinancas->insert_id;
-                            
-                            if ($t_full['idcategoria'] == -1) {
-                                $stmt_in = $mysqliFinancas->prepare("SELECT * FROM transacoes WHERE idpai = ? AND iduser = ?");
-                                $stmt_in->bind_param("ii", $t_full['id'], $user_id);
-                                $stmt_in->execute();
-                                if ($t_in = $stmt_in->get_result()->fetch_assoc()) {
-                                    $stmt_spawn_in = $mysqliFinancas->prepare("INSERT INTO transacoes (data, valor, descricao, idcategoria, idconta, iduser, consolidada, idpai, notas) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)");
-                                    $stmt_spawn_in->bind_param("sdsiiiiis", $prox_data, $t_in['valor'], $t_in['descricao'], $t_in['idcategoria'], $t_in['idconta'], $user_id, $new_id, $t_in['notas']);
-                                    $stmt_spawn_in->execute();
-                                }
-                            }
-                        }
-                    }
-                }
+                garantirProximaRecorrencia($mysqliFinancas, $user_id, $t_full);
             }
+            $stmt_full->close();
         }
     }
     
