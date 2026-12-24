@@ -140,7 +140,7 @@ if ($action === 'analyze') {
         . "HISTORICO:\n" . json_encode($historico, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) . "\n\n"
         . "LANCAMENTOS BRUTOS:\n" . $rawText;
 
-    $url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" . urlencode($settings['api_key']);
+    $url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=" . urlencode($settings['api_key']);
     $payload = [
         'contents' => [['parts' => [['text' => $prompt]]]],
         'generationConfig' => [

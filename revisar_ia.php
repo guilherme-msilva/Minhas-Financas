@@ -71,8 +71,15 @@ include 'header.php';
 
         <!-- Entrada para Análise IA -->
         <div class="bg-white/60 dark:bg-white/10 backdrop-blur-xl border border-gray-200 dark:border-white/20 rounded-2xl p-5 mb-6">
-            <label class="block text-sm font-semibold text-slate-700 dark:text-white mb-2">Lançamentos do Nubank (texto, CSV ou JSON retornado pelo MCP)</label>
-            <textarea id="raw-input" rows="4" placeholder="Cole aqui os lançamentos do cartão (data real da compra, valor e estabelecimento)..." class="w-full rounded-xl bg-white/70 dark:bg-slate-900/50 border border-gray-300 dark:border-white/15 p-3 text-sm text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-cyan-500"></textarea>
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
+                <label class="block text-sm font-semibold text-slate-700 dark:text-white">Lançamentos do Nubank (CSV da fatura/conta, texto ou JSON do MCP)</label>
+                <label class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-xs font-semibold text-slate-700 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer transition-colors shrink-0">
+                    <svg class="w-4 h-4 text-cyan-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>
+                    Carregar CSV Nubank
+                    <input type="file" id="csv-file-input" accept=".csv,text/csv" class="hidden" onchange="loadCsvFile(this)">
+                </label>
+            </div>
+            <textarea id="raw-input" rows="4" placeholder="Cole aqui os lançamentos do cartão (ou clique em 'Carregar CSV Nubank' acima)..." class="w-full rounded-xl bg-white/70 dark:bg-slate-900/50 border border-gray-300 dark:border-white/15 p-3 text-sm text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-cyan-500"></textarea>
             <div class="mt-3 flex items-center justify-between gap-3">
                 <span id="ia-feedback" class="text-sm font-medium"></span>
                 <button type="button" id="btn-analyze" onclick="analyzeWithAI()" class="px-6 py-2.5 rounded-xl bg-gradient-to-r from-purple-500 to-cyan-500 hover:opacity-95 text-white text-sm font-bold shadow-lg shrink-0">
@@ -270,6 +277,26 @@ include 'header.php';
         }
         function closeAccModal() { document.getElementById('acc-modal').classList.add('hidden'); }
         function selectAcc(id) { drafts[targetIdx].idconta = id; saveDraftRow(targetIdx); renderDrafts(); closeAccModal(); }
+
+        function loadCsvFile(input) {
+            const file = input.files && input.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                const buf = e.target.result;
+                let text = '';
+                try {
+                    text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+                } catch (err) {
+                    text = new TextDecoder('windows-1252').decode(buf);
+                }
+                text = text.replace(/^\uFEFF/, '').trim();
+                document.getElementById('raw-input').value = text;
+                const lines = text.split(/\r?\n/).filter(l => l.trim() !== '').length;
+                setFeedback(`Arquivo "${file.name}" carregado (${Math.max(0, lines - 1)} lançamentos). Clique em "Analisar com Gemini".`, false);
+            };
+            reader.readAsArrayBuffer(file);
+        }
 
         async function analyzeWithAI() {
             const raw = document.getElementById('raw-input').value.trim();
