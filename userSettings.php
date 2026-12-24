@@ -5,10 +5,11 @@ if (!isset($_SESSION['user_id'])) {
     exit;
 }
 require_once 'conexao.php';
+require_once 'auth_helpers.php';
 $user_id = $_SESSION['user_id'];
 
 // Obtém os dados atuais do usuário
-$stmt = $mysqliFinancas->prepare("SELECT nome, email, tema, google_sheets_id FROM usuarios WHERE id = ?");
+$stmt = $mysqliFinancas->prepare("SELECT nome, email, tema, google_sheets_id, totp_secret, totp_enabled FROM usuarios WHERE id = ?");
 $stmt->bind_param("i", $user_id);
 $stmt->execute();
 $res = $stmt->get_result();
@@ -16,8 +17,11 @@ $user_data = $res->fetch_assoc();
 $stmt->close();
 
 $current_google_sheets_id = $user_data['google_sheets_id'] ?? '';
-
 $current_tema = !empty($user_data['tema']) ? $user_data['tema'] : 'ESCURO';
+$totp_enabled = !empty($user_data['totp_enabled']);
+$totp_secret = $user_data['totp_secret'] ?? '';
+$pending_totp_secret = $_SESSION['pending_totp_secret'] ?? '';
+$client_ip = $_SERVER['REMOTE_ADDR'] ?? '';
 $mensagem = '';
 $tipo_mensagem = '';
 
@@ -74,7 +78,67 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $tipo_mensagem = 'erro';
         }
         $stmt->close();
+    } elseif (isset($_POST['action']) && $_POST['action'] === 'start_2fa') {
+        $pending_totp_secret = generateTotpSecret();
+        $_SESSION['pending_totp_secret'] = $pending_totp_secret;
+    } elseif (isset($_POST['action']) && $_POST['action'] === 'enable_2fa') {
+        $code = trim($_POST['totp_code'] ?? '');
+        if ($pending_totp_secret && verifyTotpCode($pending_totp_secret, $code)) {
+            $stmt = $mysqliFinancas->prepare("UPDATE usuarios SET totp_secret = ?, totp_enabled = 1 WHERE id = ?");
+            $stmt->bind_param("si", $pending_totp_secret, $user_id);
+            $stmt->execute();
+            $stmt->close();
+            $totp_enabled = true;
+            $totp_secret = $pending_totp_secret;
+            $pending_totp_secret = '';
+            unset($_SESSION['pending_totp_secret']);
+            $mensagem = 'Autenticação em dois fatores (2FA) ativada com sucesso!';
+            $tipo_mensagem = 'sucesso';
+        } else {
+            $mensagem = 'Código 2FA inválido. Verifique o horário do celular e tente novamente.';
+            $tipo_mensagem = 'erro';
+        }
+    } elseif (isset($_POST['action']) && $_POST['action'] === 'disable_2fa') {
+        $stmt = $mysqliFinancas->prepare("UPDATE usuarios SET totp_enabled = 0, totp_secret = NULL WHERE id = ?");
+        $stmt->bind_param("i", $user_id);
+        $stmt->execute();
+        $stmt->close();
+        $totp_enabled = false;
+        $totp_secret = '';
+        $pending_totp_secret = '';
+        unset($_SESSION['pending_totp_secret']);
+        $mensagem = 'Autenticação em dois fatores (2FA) desativada.';
+        $tipo_mensagem = 'sucesso';
+    } elseif (isset($_POST['action']) && $_POST['action'] === 'add_whitelist') {
+        $ip_or_cidr = trim($_POST['ip_or_cidr'] ?? '');
+        $desc = trim($_POST['descricao'] ?? '');
+        if ($ip_or_cidr !== '') {
+            $stmt = $mysqliFinancas->prepare("INSERT INTO user_2fa_whitelist (user_id, ip_or_cidr, descricao) VALUES (?, ?, ?)");
+            $stmt->bind_param("iss", $user_id, $ip_or_cidr, $desc);
+            $stmt->execute();
+            $stmt->close();
+            $mensagem = 'Exceção de IP/Subrede adicionada.';
+            $tipo_mensagem = 'sucesso';
+        }
+    } elseif (isset($_POST['action']) && $_POST['action'] === 'delete_whitelist') {
+        $wid = (int)($_POST['whitelist_id'] ?? 0);
+        $stmt = $mysqliFinancas->prepare("DELETE FROM user_2fa_whitelist WHERE id = ? AND user_id = ?");
+        $stmt->bind_param("ii", $wid, $user_id);
+        $stmt->execute();
+        $stmt->close();
+        $mensagem = 'Exceção de IP/Subrede removida.';
+        $tipo_mensagem = 'sucesso';
     }
+}
+
+// Busca whitelist de IPs para 2FA
+$whitelist_ips = [];
+$res_wl = $mysqliFinancas->prepare("SELECT id, ip_or_cidr, descricao, created_at FROM user_2fa_whitelist WHERE user_id = ? ORDER BY created_at DESC");
+if ($res_wl) {
+    $res_wl->bind_param("i", $user_id);
+    $res_wl->execute();
+    $whitelist_ips = $res_wl->get_result()->fetch_all(MYSQLI_ASSOC);
+    $res_wl->close();
 }
 ?>
 <?php 
@@ -210,6 +274,102 @@ include 'header.php';
                 </div>
             </form>
         </div>
+
+        <!-- Segurança Avançada: Face ID / Passkey + 2FA + Exceções de IP -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-8 mt-8">
+            <!-- Card Passkey / Face ID -->
+            <div class="bg-white/60 dark:bg-white/10 backdrop-blur-xl p-6 rounded-3xl border border-gray-200 dark:border-white/20 shadow-lg flex flex-col">
+                <h2 class="text-xl font-medium text-slate-800 dark:text-white mb-2 flex items-center gap-2">
+                    <svg class="w-6 h-6 text-cyan-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 11c0 3.517-1.009 6.799-2.753 9.571m-3.44-2.04l.054-.09A13.916 13.916 0 008 11a4 4 0 118 0c0 1.017-.07 2.019-.203 3m-2.118 6.844A21.88 21.88 0 0015.171 17m3.839 1.132c.645-2.266.99-4.659.99-7.132A8 8 0 008 4.07M3 15.364c.64-1.319 1-2.8 1-4.364 0-1.457.39-2.823 1.07-4"></path></svg>
+                    Face ID / Passkey
+                </h2>
+                <p class="text-xs text-slate-500 dark:text-white/60 mb-4">Cadastre este dispositivo (iPhone, Mac ou navegador compatível) para fazer login sem digitar senha.</p>
+                <div class="flex gap-2 mb-3">
+                    <input type="text" id="passkey-device-name" placeholder="Nome (ex: Meu iPhone)" class="flex-1 bg-white/50 dark:bg-white/5 border border-gray-200 dark:border-white/10 text-slate-800 dark:text-white rounded-xl px-3 py-2 text-sm">
+                    <button type="button" onclick="registerPasskey()" class="px-4 py-2 bg-gradient-to-r from-cyan-500 to-blue-600 text-white rounded-xl text-sm font-bold shadow hover:opacity-95 shrink-0">
+                        + Cadastrar
+                    </button>
+                </div>
+                <p id="passkey-msg" class="hidden"></p>
+                <div id="passkeys-list" class="mt-4 space-y-2">
+                    <p class="text-xs text-slate-400">Carregando...</p>
+                </div>
+            </div>
+
+            <!-- Card 2FA TOTP -->
+            <div class="bg-white/60 dark:bg-white/10 backdrop-blur-xl p-6 rounded-3xl border border-gray-200 dark:border-white/20 shadow-lg flex flex-col">
+                <h2 class="text-xl font-medium text-slate-800 dark:text-white mb-2 flex items-center gap-2">
+                    <svg class="w-6 h-6 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path></svg>
+                    Autenticação em 2 Fatores (2FA)
+                </h2>
+                <?php if ($totp_enabled): ?>
+                    <p class="text-xs text-emerald-600 dark:text-emerald-400 font-semibold mb-4">2FA está ATIVADO na sua conta.</p>
+                    <form method="POST">
+                        <input type="hidden" name="action" value="disable_2fa">
+                        <button type="submit" class="px-5 py-2.5 bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-600 dark:text-red-400 rounded-xl text-sm font-semibold">
+                            Desativar 2FA
+                        </button>
+                    </form>
+                <?php elseif (!empty($pending_totp_secret)): ?>
+                    <?php
+                        $otpauth_uri = 'otpauth://totp/' . rawurlencode('MinhasFinancas:' . ($user_data['email'] ?? 'user')) . '?secret=' . $pending_totp_secret . '&issuer=' . rawurlencode('MinhasFinancas');
+                        $qr_url = 'https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=' . rawurlencode($otpauth_uri);
+                    ?>
+                    <p class="text-xs text-slate-500 dark:text-white/60 mb-3">Escaneie o QR Code no Google Authenticator, Authy ou Senhas da Apple:</p>
+                    <div class="flex flex-col items-center gap-2 mb-4">
+                        <img src="<?php echo htmlspecialchars($qr_url); ?>" alt="QR Code 2FA" class="rounded-xl border border-gray-200 bg-white p-2">
+                        <code class="text-xs font-mono bg-slate-100 dark:bg-white/10 px-2.5 py-1 rounded-lg select-all"><?php echo htmlspecialchars($pending_totp_secret); ?></code>
+                    </div>
+                    <form method="POST" class="flex gap-2">
+                        <input type="hidden" name="action" value="enable_2fa">
+                        <input type="text" name="totp_code" inputmode="numeric" maxlength="6" placeholder="000000" required class="flex-1 bg-white/50 dark:bg-white/5 border border-gray-200 dark:border-white/10 text-slate-800 dark:text-white rounded-xl px-3 py-2 text-center font-mono tracking-widest">
+                        <button type="submit" class="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-sm font-bold">Ativar</button>
+                    </form>
+                <?php else: ?>
+                    <p class="text-xs text-slate-500 dark:text-white/60 mb-4">Proteja o login por senha com um código temporário de 6 dígitos (TOTP).</p>
+                    <form method="POST">
+                        <input type="hidden" name="action" value="start_2fa">
+                        <button type="submit" class="px-5 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-600 text-white rounded-xl text-sm font-bold shadow">
+                            Configurar 2FA
+                        </button>
+                    </form>
+                <?php endif; ?>
+            </div>
+        </div>
+
+        <!-- Card Exceções de IP / Subrede -->
+        <div class="mt-8 bg-white/60 dark:bg-white/10 backdrop-blur-xl p-6 rounded-3xl border border-gray-200 dark:border-white/20 shadow-lg">
+            <h2 class="text-xl font-medium text-slate-800 dark:text-white mb-1">Exceções de IP / Subrede (sem 2FA)</h2>
+            <p class="text-xs text-slate-500 dark:text-white/60 mb-4">
+                Seu IP atual: <code class="font-mono bg-slate-100 dark:bg-white/10 px-2 py-0.5 rounded"><?php echo htmlspecialchars($client_ip); ?></code>.
+                Endereços listados abaixo não precisarão digitar o código 2FA no login por senha.
+            </p>
+            <form method="POST" class="flex flex-col sm:flex-row gap-2 mb-4">
+                <input type="hidden" name="action" value="add_whitelist">
+                <input type="text" name="ip_or_cidr" placeholder="Ex: 192.168.1.10 ou 192.168.1.0/24" required class="flex-1 bg-white/50 dark:bg-white/5 border border-gray-200 dark:border-white/10 text-slate-800 dark:text-white rounded-xl px-3 py-2 text-sm font-mono">
+                <input type="text" name="descricao" placeholder="Descrição (ex: Rede de casa)" class="flex-1 bg-white/50 dark:bg-white/5 border border-gray-200 dark:border-white/10 text-slate-800 dark:text-white rounded-xl px-3 py-2 text-sm">
+                <button type="submit" class="px-5 py-2 bg-cyan-500 hover:bg-cyan-600 text-white rounded-xl text-sm font-bold shrink-0">Adicionar</button>
+            </form>
+            <div class="space-y-2">
+                <?php if (empty($whitelist_ips)): ?>
+                    <p class="text-xs text-slate-400">Nenhuma exceção cadastrada.</p>
+                <?php else: foreach ($whitelist_ips as $wl): ?>
+                    <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-white/50 dark:bg-white/5 border border-gray-200 dark:border-white/10 text-sm">
+                        <div>
+                            <code class="font-mono font-semibold text-slate-800 dark:text-white"><?php echo htmlspecialchars($wl['ip_or_cidr']); ?></code>
+                            <?php if (!empty($wl['descricao'])): ?>
+                                <span class="text-xs text-slate-500 dark:text-white/60 ml-2"><?php echo htmlspecialchars($wl['descricao']); ?></span>
+                            <?php endif; ?>
+                        </div>
+                        <form method="POST">
+                            <input type="hidden" name="action" value="delete_whitelist">
+                            <input type="hidden" name="whitelist_id" value="<?php echo (int)$wl['id']; ?>">
+                            <button type="submit" class="text-xs text-red-500 hover:underline">Remover</button>
+                        </form>
+                    </div>
+                <?php endforeach; endif; ?>
+            </div>
+        </div>
     </div>
 </body>
 
@@ -249,6 +409,107 @@ include 'header.php';
 </div>
 
 <script>
+    // Passkey / Face ID (WebAuthn)
+    function b64urlToBuf(str) {
+        const pad = '='.repeat((4 - str.length % 4) % 4);
+        const b64 = (str + pad).replace(/-/g, '+').replace(/_/g, '/');
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return bytes.buffer;
+    }
+    function bufToB64url(buf) {
+        const bytes = new Uint8Array(buf);
+        let str = '';
+        for (let i = 0; i < bytes.byteLength; i++) str += String.fromCharCode(bytes[i]);
+        return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    async function loadPasskeys() {
+        const el = document.getElementById('passkeys-list');
+        if (!el) return;
+        try {
+            const r = await fetch('api_webauthn.php', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'list' })
+            });
+            const data = await r.json();
+            if (!data.passkeys || data.passkeys.length === 0) {
+                el.innerHTML = '<p class="text-xs text-slate-400">Nenhuma passkey cadastrada ainda.</p>';
+                return;
+            }
+            el.innerHTML = data.passkeys.map(p => `
+                <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-white/50 dark:bg-white/5 border border-gray-200 dark:border-white/10 text-sm">
+                    <span class="text-slate-700 dark:text-white/90 font-medium">${p.device_name}</span>
+                    <button type="button" onclick="deletePasskey(${p.id})" class="text-xs text-red-500 hover:underline">Remover</button>
+                </div>
+            `).join('');
+        } catch (e) {
+            el.innerHTML = '<p class="text-xs text-red-400">Erro ao carregar passkeys.</p>';
+        }
+    }
+
+    async function registerPasskey() {
+        const msg = document.getElementById('passkey-msg');
+        const deviceInput = document.getElementById('passkey-device-name');
+        msg.classList.add('hidden');
+        if (!window.PublicKeyCredential) {
+            msg.className = 'mt-3 text-xs text-red-500';
+            msg.innerText = 'Este navegador/dispositivo não suporta Passkey / Face ID (ou não está em HTTPS).';
+            msg.classList.remove('hidden');
+            return;
+        }
+        try {
+            const optsRes = await fetch('api_webauthn.php', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'register_options' })
+            });
+            const opts = await optsRes.json();
+            opts.challenge = b64urlToBuf(opts.challenge);
+            opts.user.id = b64urlToBuf(opts.user.id);
+
+            const cred = await navigator.credentials.create({ publicKey: opts });
+            const verifyRes = await fetch('api_webauthn.php', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    action: 'register_verify',
+                    id: bufToB64url(cred.rawId),
+                    attestationObject: bufToB64url(cred.response.attestationObject),
+                    device_name: (deviceInput && deviceInput.value.trim()) ? deviceInput.value.trim() : 'iPhone / Face ID'
+                })
+            });
+            const result = await verifyRes.json();
+            if (result.success) {
+                msg.className = 'mt-3 text-xs text-emerald-500 font-medium';
+                msg.innerText = 'Passkey / Face ID cadastrada com sucesso!';
+                msg.classList.remove('hidden');
+                loadPasskeys();
+            } else {
+                msg.className = 'mt-3 text-xs text-red-500';
+                msg.innerText = result.error || 'Erro ao salvar Passkey.';
+                msg.classList.remove('hidden');
+            }
+        } catch (e) {
+            msg.className = 'mt-3 text-xs text-red-500';
+            msg.innerText = 'Cadastro cancelado ou não suportado neste contexto (verifique HTTPS).';
+            msg.classList.remove('hidden');
+        }
+    }
+
+    async function deletePasskey(id) {
+        await fetch('api_webauthn.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'delete', id })
+        });
+        loadPasskeys();
+    }
+
+    document.addEventListener('DOMContentLoaded', loadPasskeys);
+
     function sincronizarAgora() {
         const modal    = document.getElementById('modal-sync');
         const loading  = document.getElementById('sync-loading');
