@@ -52,6 +52,7 @@ foreach ($all_cats as $c) {
 usort($categorias, fn($a, $b) => strcasecmp($a['path'], $b['path']));
 
 $page_title = "Lançamento em Lote - Minhas Finanças";
+$extra_head = '<script src="https://unpkg.com/@phosphor-icons/web"></script>';
 include 'header.php';
 ?>
     <?php include 'menu.php'; ?>
@@ -304,8 +305,10 @@ include 'header.php';
         function renderCatBadge(cat) {
             if (!cat) return '';
             const color = cat.cor || '#64748b';
-            const icon = cat.icone ? escapeHtml(cat.icone) : '●';
-            return `<span style="background:${escapeHtml(color)}22; color:${escapeHtml(color)}" class="inline-flex items-center justify-center w-6 h-6 rounded-lg text-xs shrink-0 mr-1.5">${icon}</span>`;
+            const iconHtml = cat.icone
+                ? `<i class="ph-fill ${escapeHtml(cat.icone)} text-sm"></i>`
+                : `<span class="w-2 h-2 rounded-full" style="background:${escapeHtml(color)}"></span>`;
+            return `<span style="background:${escapeHtml(color)}22; color:${escapeHtml(color)}" class="inline-flex items-center justify-center w-6 h-6 rounded-lg shrink-0 mr-1.5">${iconHtml}</span>`;
         }
 
         function getCategoryObj(id) {
@@ -320,9 +323,59 @@ include 'header.php';
 
         function renderAccThumb(acc) {
             if (acc && acc.img) {
-                return `<img src="${escapeHtml(acc.img)}" alt="" class="w-5 h-5 rounded-full object-cover shrink-0 bg-white">`;
+                const src = acc.img.startsWith('img/') ? acc.img : 'img/' + acc.img;
+                return `<img src="${escapeHtml(src)}" alt="" class="w-5 h-5 rounded-full object-cover shrink-0 bg-white">`;
             }
             return `<span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-slate-200 dark:bg-white/10 text-[10px] shrink-0">🏦</span>`;
+        }
+
+        // Autocompletar Descrição (via api_autocomplete.php)
+        let acTimer = null;
+        let acBox = null;
+        function closeAutocomplete() {
+            if (acBox) acBox.classList.add('hidden');
+        }
+        function ensureAcBox() {
+            if (!acBox) {
+                acBox = document.createElement('div');
+                acBox.id = 'lote-ac-dropdown';
+                acBox.className = 'hidden fixed z-[250] bg-white dark:bg-slate-800 border border-gray-200 dark:border-white/15 rounded-xl shadow-2xl overflow-hidden text-sm max-w-[360px] w-full';
+                document.body.appendChild(acBox);
+                document.addEventListener('click', e => {
+                    if (!acBox.contains(e.target) && !e.target.dataset.acRow) closeAutocomplete();
+                });
+            }
+            return acBox;
+        }
+        function triggerAutocomplete(inputEl, rowIdx) {
+            clearTimeout(acTimer);
+            const q = inputEl.value.trim();
+            if (q.length < 3) return closeAutocomplete();
+            acTimer = setTimeout(async () => {
+                try {
+                    const r = await fetch(`api_autocomplete.php?q=${encodeURIComponent(q)}`);
+                    const list = await r.json();
+                    if (!Array.isArray(list) || !list.length) return closeAutocomplete();
+                    const box = ensureAcBox();
+                    const rect = inputEl.getBoundingClientRect();
+                    box.style.top = (rect.bottom + 4) + 'px';
+                    box.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 368)) + 'px';
+                    box.innerHTML = list.slice(0, 5).map(item => `
+                        <button type="button" class="w-full text-left px-3 py-2 hover:bg-cyan-500/10 border-b border-gray-100 dark:border-white/5 last:border-0 transition-colors"
+                            onclick='applyAutocomplete(${rowIdx}, ${JSON.stringify(item.descricao || "")}, ${JSON.stringify(item.idcategoria || "")}, ${JSON.stringify(item.idconta || "")})'>
+                            <div class="font-medium text-slate-800 dark:text-white truncate">${escapeHtml(item.descricao || '')}</div>
+                        </button>
+                    `).join('');
+                    box.classList.remove('hidden');
+                } catch (e) { closeAutocomplete(); }
+            }, 220);
+        }
+        function applyAutocomplete(rowIdx, desc, catId, accId) {
+            rows[rowIdx].description = desc;
+            if (catId) rows[rowIdx].category_id = String(catId);
+            if (accId) rows[rowIdx].account_id = String(accId);
+            closeAutocomplete();
+            render();
         }
 
         let accPickerTarget = null;
@@ -438,7 +491,7 @@ include 'header.php';
                         </div>
                     </td>
                     <td class="px-2 py-2">
-                        <input type="text" value="${escapeHtml(r.description)}" onchange="rows[${i}].description=this.value" placeholder="Descrição..." class="w-full px-2 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-slate-800 dark:text-white">
+                        <input type="text" data-ac-row="${i}" value="${escapeHtml(r.description)}" oninput="rows[${i}].description=this.value; triggerAutocomplete(this, ${i});" onchange="rows[${i}].description=this.value" placeholder="Descrição..." class="w-full px-2 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-slate-800 dark:text-white">
                     </td>
                     <td class="px-2 py-2">
                         <button type="button" onclick="openAccPicker(${i})" class="w-full inline-flex items-center gap-2 px-2 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-left text-slate-800 dark:text-white truncate max-w-[190px]">

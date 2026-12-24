@@ -170,6 +170,54 @@ include 'header.php';
             saveDraftRow(i);
             renderDrafts();
         }
+
+        // Autocompletar Descrição (via api_autocomplete.php)
+        let acTimer = null;
+        let acBox = null;
+        function closeAutocomplete() { if (acBox) acBox.classList.add('hidden'); }
+        function ensureAcBox() {
+            if (!acBox) {
+                acBox = document.createElement('div');
+                acBox.id = 'ia-ac-dropdown';
+                acBox.className = 'hidden fixed z-[250] bg-white dark:bg-slate-800 border border-gray-200 dark:border-white/15 rounded-xl shadow-2xl overflow-hidden text-sm max-w-[360px] w-full';
+                document.body.appendChild(acBox);
+                document.addEventListener('click', e => {
+                    if (!acBox.contains(e.target) && !e.target.dataset.acRow) closeAutocomplete();
+                });
+            }
+            return acBox;
+        }
+        function triggerAutocomplete(inputEl, rowIdx) {
+            clearTimeout(acTimer);
+            const q = inputEl.value.trim();
+            if (q.length < 3) return closeAutocomplete();
+            acTimer = setTimeout(async () => {
+                try {
+                    const r = await fetch(`api_autocomplete.php?q=${encodeURIComponent(q)}`);
+                    const list = await r.json();
+                    if (!Array.isArray(list) || !list.length) return closeAutocomplete();
+                    const box = ensureAcBox();
+                    const rect = inputEl.getBoundingClientRect();
+                    box.style.top = (rect.bottom + 4) + 'px';
+                    box.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 368)) + 'px';
+                    box.innerHTML = list.slice(0, 5).map(item => `
+                        <button type="button" class="w-full text-left px-3 py-2 hover:bg-cyan-500/10 border-b border-gray-100 dark:border-white/5 last:border-0 transition-colors"
+                            onclick='applyAutocomplete(${rowIdx}, ${JSON.stringify(item.descricao || "")}, ${JSON.stringify(item.idcategoria || "")}, ${JSON.stringify(item.idconta || "")})'>
+                            <div class="font-medium text-slate-800 dark:text-white truncate">${esc(item.descricao || '')}</div>
+                        </button>
+                    `).join('');
+                    box.classList.remove('hidden');
+                } catch (e) { closeAutocomplete(); }
+            }, 220);
+        }
+        function applyAutocomplete(rowIdx, desc, catId, accId) {
+            drafts[rowIdx].descricao_sugerida = desc;
+            if (catId) drafts[rowIdx].idcategoria_sugerida = catId;
+            if (accId) drafts[rowIdx].idconta = accId;
+            closeAutocomplete();
+            saveDraftRow(rowIdx);
+            renderDrafts();
+        }
         function setFeedback(msg, isErr) {
             const el = document.getElementById('ia-feedback');
             el.className = 'text-sm font-medium ' + (isErr ? 'text-red-500' : 'text-emerald-500');
@@ -244,7 +292,7 @@ include 'header.php';
                         </div>
                     </td>
                     <td class="px-2 py-2">
-                        <input type="text" value="${esc(r.descricao_sugerida)}" onchange="drafts[${i}].descricao_sugerida=this.value; saveDraftRow(${i});" class="w-full px-2 py-1 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-slate-800 dark:text-white font-medium">
+                        <input type="text" data-ac-row="${i}" value="${esc(r.descricao_sugerida)}" oninput="drafts[${i}].descricao_sugerida=this.value; triggerAutocomplete(this, ${i});" onchange="drafts[${i}].descricao_sugerida=this.value; saveDraftRow(${i});" class="w-full px-2 py-1 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-slate-800 dark:text-white font-medium">
                         <div class="text-[11px] text-slate-400 truncate mt-0.5">${esc(r.descricao_original)}${parc}</div>
                     </td>
                     <td class="px-2 py-2">
