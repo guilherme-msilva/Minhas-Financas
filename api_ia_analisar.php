@@ -82,14 +82,20 @@ if ($action === 'delete') {
 // Atualizar um campo de rascunho inline
 if ($action === 'update') {
     $id = (int)($input['id'] ?? 0);
+    $data_compra = trim($input['data_compra'] ?? '');
     $desc = trim($input['descricao_sugerida'] ?? '');
     $val = (float)($input['valor'] ?? 0);
     $cat = isset($input['idcategoria_sugerida']) && is_numeric($input['idcategoria_sugerida']) && (int)$input['idcategoria_sugerida'] > 0 ? (int)$input['idcategoria_sugerida'] : null;
     $conta = isset($input['idconta']) && is_numeric($input['idconta']) && (int)$input['idconta'] > 0 ? (int)$input['idconta'] : null;
     $aprovada = !empty($input['aprovada']) ? 1 : 0;
 
-    $stmt = $mysqliFinancas->prepare("UPDATE transacoes_rascunho SET descricao_sugerida = ?, valor = ?, idcategoria_sugerida = ?, idconta = ?, aprovada = ? WHERE id = ? AND user_id = ?");
-    $stmt->bind_param("sdiiiii", $desc, $val, $cat, $conta, $aprovada, $id, $user_id);
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $data_compra)) {
+        $stmt = $mysqliFinancas->prepare("UPDATE transacoes_rascunho SET data_compra = ?, descricao_sugerida = ?, valor = ?, idcategoria_sugerida = ?, idconta = ?, aprovada = ? WHERE id = ? AND user_id = ?");
+        $stmt->bind_param("ssdiiiii", $data_compra, $desc, $val, $cat, $conta, $aprovada, $id, $user_id);
+    } else {
+        $stmt = $mysqliFinancas->prepare("UPDATE transacoes_rascunho SET descricao_sugerida = ?, valor = ?, idcategoria_sugerida = ?, idconta = ?, aprovada = ? WHERE id = ? AND user_id = ?");
+        $stmt->bind_param("sdiiiii", $desc, $val, $cat, $conta, $aprovada, $id, $user_id);
+    }
     $stmt->execute();
     $stmt->close();
     echo json_encode(['success' => true]);

@@ -50,6 +50,7 @@ foreach ($all_cats as $c) {
 usort($categorias, fn($a, $b) => strcasecmp($a['path'], $b['path']));
 
 $page_title = "Revisão IA (Dry Run) - Minhas Finanças";
+$extra_head = '<script src="https://unpkg.com/@phosphor-icons/web"></script>';
 include 'header.php';
 ?>
     <?php include 'menu.php'; ?>
@@ -95,7 +96,7 @@ include 'header.php';
                     <thead class="bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-white/80 text-xs uppercase tracking-wider">
                         <tr>
                             <th class="px-3 py-3 text-center w-10">Ok</th>
-                            <th class="px-3 py-3 w-28">Data</th>
+                            <th class="px-3 py-3 w-44">Data da compra</th>
                             <th class="px-3 py-3 w-36 text-right">Valor</th>
                             <th class="px-3 py-3 min-w-[260px]">Descrição (IA / Original)</th>
                             <th class="px-3 py-3 min-w-[210px]">Categoria</th>
@@ -148,12 +149,26 @@ include 'header.php';
 
         function catBadge(cat) {
             if (!cat) return '';
-            return `<span style="background:${esc(cat.cor)}22;color:${esc(cat.cor)}" class="inline-flex items-center justify-center w-6 h-6 rounded-lg text-xs shrink-0 mr-1.5">${cat.icone ? esc(cat.icone) : '●'}</span>`;
+            const iconHtml = cat.icone
+                ? `<i class="ph-fill ${esc(cat.icone)} text-sm"></i>`
+                : `<span class="w-2 h-2 rounded-full" style="background:${esc(cat.cor)}"></span>`;
+            return `<span style="background:${esc(cat.cor)}22;color:${esc(cat.cor)}" class="inline-flex items-center justify-center w-6 h-6 rounded-lg shrink-0 mr-1.5">${iconHtml}</span>`;
         }
         function accThumb(acc) {
-            return (acc && acc.img)
-                ? `<img src="${esc(acc.img)}" class="w-5 h-5 rounded-full object-cover shrink-0 bg-white">`
-                : `<span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-slate-200 dark:bg-white/10 text-[10px] shrink-0">🏦</span>`;
+            if (acc && acc.img) {
+                const src = acc.img.startsWith('img/') ? acc.img : 'img/' + acc.img;
+                return `<img src="${esc(src)}" alt="" class="w-5 h-5 rounded-full object-cover shrink-0 bg-white">`;
+            }
+            return `<span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-slate-200 dark:bg-white/10 text-[10px] shrink-0">🏦</span>`;
+        }
+        function shiftDraftDate(i, deltaDays) {
+            const cur = drafts[i].data_compra;
+            if (!cur) return;
+            const dt = new Date(cur + 'T12:00:00');
+            dt.setDate(dt.getDate() + deltaDays);
+            drafts[i].data_compra = dt.toISOString().slice(0, 10);
+            saveDraftRow(i);
+            renderDrafts();
         }
         function setFeedback(msg, isErr) {
             const el = document.getElementById('ia-feedback');
@@ -176,6 +191,7 @@ include 'header.php';
                 body: JSON.stringify({
                     action: 'update',
                     id: row.id,
+                    data_compra: row.data_compra,
                     descricao_sugerida: row.descricao_sugerida,
                     valor: row.valor,
                     idcategoria_sugerida: row.idcategoria_sugerida,
@@ -214,7 +230,13 @@ include 'header.php';
                     <td class="px-3 py-2 text-center">
                         <input type="checkbox" ${Number(r.aprovada) === 1 ? 'checked' : ''} onchange="drafts[${i}].aprovada=this.checked?1:0; saveDraftRow(${i});" class="w-4 h-4 rounded text-cyan-500">
                     </td>
-                    <td class="px-3 py-2 font-mono text-xs whitespace-nowrap">${esc(r.data_compra)}</td>
+                    <td class="px-2 py-2 whitespace-nowrap">
+                        <div class="flex items-center gap-1">
+                            <button type="button" onclick="shiftDraftDate(${i}, -1)" title="Voltar 1 dia" class="px-1.5 py-1 text-xs font-bold rounded bg-slate-200 dark:bg-white/10 hover:bg-cyan-500/20">-1</button>
+                            <input type="date" value="${esc(r.data_compra)}" onchange="drafts[${i}].data_compra=this.value; saveDraftRow(${i});" class="px-1.5 py-1 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-slate-800 dark:text-white font-mono">
+                            <button type="button" onclick="shiftDraftDate(${i}, 1)" title="Avançar 1 dia" class="px-1.5 py-1 text-xs font-bold rounded bg-slate-200 dark:bg-white/10 hover:bg-cyan-500/20">+1</button>
+                        </div>
+                    </td>
                     <td class="px-2 py-2">
                         <div class="flex items-center gap-1">
                             <input type="number" step="0.01" value="${esc(r.valor)}" onchange="drafts[${i}].valor=this.value; saveDraftRow(${i}); renderDrafts();" class="w-full px-2 py-1 text-xs rounded-lg bg-white dark:bg-slate-800 border border-gray-300 dark:border-white/20 text-right font-mono font-semibold ${valCls}">
