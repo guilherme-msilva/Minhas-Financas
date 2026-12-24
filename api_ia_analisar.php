@@ -110,14 +110,14 @@ if ($action === 'analyze') {
         exit;
     }
 
-    // Buscar histórico recente (até 120 padrões únicos mais frequentes)
+    // Limitar histórico para manter o prompt rápido
     $stmt_h = $mysqliFinancas->prepare("
         SELECT descricao, idcategoria, COUNT(*) as qtd
         FROM transacoes
         WHERE iduser = ? AND descricao IS NOT NULL AND descricao != ''
         GROUP BY descricao, idcategoria
         ORDER BY qtd DESC
-        LIMIT 120
+        LIMIT 60
     ");
     $stmt_h->bind_param("i", $user_id);
     $stmt_h->execute();
@@ -149,13 +149,15 @@ if ($action === 'analyze') {
         ]
     ];
 
+    set_time_limit(150);
     $ch = curl_init($url);
     curl_setopt_array($ch, [
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_POST => true,
         CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
         CURLOPT_POSTFIELDS => json_encode($payload),
-        CURLOPT_TIMEOUT => 45
+        CURLOPT_CONNECTTIMEOUT => 15,
+        CURLOPT_TIMEOUT => 120
     ]);
     $response = curl_exec($ch);
     $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
